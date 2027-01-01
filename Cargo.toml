@@ -1,0 +1,15 @@
+[package]
+name = "istanbul-sehir-dx11"
+version = "1.0.0"
+edition = "2021"
+
+[dependencies]
+tao = "=0.30.8"
+wry = "=0.47.2"
+serde_json = "1.0"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
