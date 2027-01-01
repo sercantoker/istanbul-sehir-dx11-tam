@@ -1,0 +1,59 @@
+name: Build Istanbul Sehir DX11 Tam Surum EXE
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Depo dosyalarini al
+        uses: actions/checkout@v4
+
+      - name: Node.js kur
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Playwright ve Chromium kur
+        run: |
+          npm init -y
+          npm i -D playwright
+          npx playwright install chromium
+
+      - name: Sehir surumunu tum varliklariyla bulutta indir
+        run: node scripts/capture-auto.mjs
+
+      - name: Capture raporunu yukle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Capture-Raporu
+          if-no-files-found: ignore
+          path: |
+            site/meta.json
+            site/manifest.json
+            site/streams.txt
+
+      - name: Rust arac zincirini kur
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: DirectX 11 Rust EXE derle
+        run: cargo build --release
+
+      - name: EXE ve site klasorunu paketle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target\release\istanbul-sehir-dx11.exe dist\IstanbulSehirDX11.exe
+          Copy-Item -Recurse site dist\site
+
+      - name: Ciktıyı yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: IstanbulSehir-DX11-Tam-Windows
+          compression-level: 0
+          path: dist
