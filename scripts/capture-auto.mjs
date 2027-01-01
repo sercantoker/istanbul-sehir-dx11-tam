@@ -11,7 +11,9 @@ const TARGET_ORIGIN = TARGET_PARSED.origin;
 const SCOPE_PATH = '/sehir';
 
 const EXTRA_URLS = [
-  'https://cdn.tailwindcss.com/?plugins=forms,container-queries'
+  'https://cdn.tailwindcss.com/?plugins=forms,container-queries',
+  'https://istanbulsimulator.com/sehir/veri/kisi.gz',
+  'https://istanbulsimulator.com/veri/kisi.gz'
 ];
 
 const ALLOWED_ORIGINS = new Set([
@@ -33,18 +35,34 @@ const EXCLUDED_HOSTS = new Set([
   'connect.facebook.net'
 ]);
 
+const IGNORE_TOKENS = new Set([
+  'true', 'false', 'null', 'undefined', 'none', 'auto', 'block', 'flex', 'grid',
+  'inline', 'hidden', 'visible', 'relative', 'absolute', 'fixed', 'static',
+  'center', 'left', 'right', 'top', 'bottom', 'solid', 'normal', 'bold', 'italic',
+  'default', 'pointer', 'window', 'document', 'canvas', 'webgl', 'webgl2', '2d',
+  'div', 'span', 'button', 'input', 'img', 'audio', 'video', 'script', 'link',
+  'style', 'head', 'body', 'html', 'click', 'keydown', 'keyup', 'mousedown',
+  'mouseup', 'mousemove', 'wheel', 'resize', 'load', 'error', 'change', 'submit',
+  'get', 'post', 'put', 'delete', 'head', 'utf-8', 'utf8', 'json', 'text',
+  'blob', 'arraybuffer', 'cors', 'no-cors', 'same-origin', 'omit', 'include',
+  'function', 'object', 'string', 'number', 'boolean', 'symbol', 'bigint',
+  'return', 'const', 'let', 'var', 'import', 'export', 'from', 'async', 'await',
+  'rgba', 'rgb', 'hsl', 'transparent', 'inherit', 'initial', 'unset', 'px', 'em', 'rem', 'vh', 'vw'
+]);
+
 const MAX_PAGES = 6;
-const MAX_SCAN_TOTAL_MS = 6 * 60 * 1000;
-const MAX_PAGE_WAIT_MS = 120 * 1000;
-const IDLE_AFTER_LOAD_MS = 8000;
+const MAX_SCAN_TOTAL_MS = 8 * 60 * 1000;
+const MAX_PAGE_WAIT_MS = 180 * 1000;
+const IDLE_AFTER_LOAD_MS = 20000;
 const MAX_PLAYLIST_SEGMENTS = 1500;
-const MAX_DISCOVERED_FETCHES = 6000;
-const MAX_DISCOVERY_MS = 12 * 60 * 1000;
+const MAX_DISCOVERED_FETCHES = 12000;
+const MAX_DISCOVERY_MS = 18 * 60 * 1000;
 const MAX_DISCOVERY_PASSES = 8;
 const MAX_SCAN_BYTES = 10 * 1024 * 1024;
-const CONCURRENCY = 8;
-const FETCH_TIMEOUT_MS = 25000;
-const BODY_TIMEOUT_MS = 30000;
+const CONCURRENCY = 12;
+const PROBE_CONCURRENCY = 16;
+const FETCH_TIMEOUT_MS = 60000;
+const BODY_TIMEOUT_MS = 90000;
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
@@ -195,7 +213,7 @@ function saveBuffer(url, buffer, contentType = 'application/octet-stream', alias
     registerAliases(entry, aliases);
     savedCount++;
     savedBytes += buffer.length;
-    if (savedCount <= 5 || savedCount % 50 === 0) {
+    if (savedCount <= 5 || savedCount % 50 === 0 || ext === '.gz') {
       console.log(
         `  [${savedCount}] ~${(savedBytes / (1024 * 1024)).toFixed(1)} MB -> ${cleanUrl.slice(0, 110)}`
       );
@@ -243,8 +261,15 @@ async function downloadToFile(
         signal: AbortSignal.timeout(timeoutMs)
       });
 
+      if (res.status === 404 || res.status === 403 || res.status === 410) {
+        if (recordFailure && failedResponses.length < 40) {
+          failedResponses.push(`${res.status} ${cleanUrl}`);
+        }
+        return false;
+      }
+
       if ((res.status === 429 || res.status >= 500) && attempt < retries) {
-        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+        await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
         continue;
       }
 
@@ -286,11 +311,14 @@ async function downloadToFile(
       try {
         savedBytes += fs.statSync(dest).size;
       } catch {}
+      if (ext === '.gz') {
+        console.log(`  [.gz INDIRILDI] ${cleanUrl}`);
+      }
       return true;
     } catch (err) {
       if (dest && fs.existsSync(dest)) fs.rmSync(dest, { force: true });
       if (attempt < retries) {
-        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+        await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
         continue;
       }
       if (recordFailure && failedResponses.length < 40) {
@@ -384,6 +412,24 @@ function unescapeHtmlEntities(str) {
   return str.replaceAll('&amp;', '&');
 }
 
+function addCandidateUrl(resolved, outSet) {
+  const clean = cleanUrlStr(resolved);
+  if (!isHttpUrl(clean) || isExcludedHost(clean)) return;
+  try {
+    const parsed = new URL(clean);
+    if (!ALLOWED_ORIGINS.has(parsed.origin)) return;
+  } catch {
+    return;
+  }
+  if (manifest[clean] || triedDownloadUrls.has(clean)) return;
+  const existing = getAliasFromNoQuery(clean);
+  if (existing) {
+    manifest[clean] = existing;
+    return;
+  }
+  outSet.add(clean);
+}
+
 function collectCandidatesFromText(text, srcUrl, ext, outSet) {
   const assetRegex =
     /(?:["'`(])((?:\.{0,2}\/|https?:\/\/|\/\/)?[a-zA-Z0-9_./-]{1,180}\.(?:js|mjs|css|wasm|gz|br|glb|gltf|bin|hdr|exr|ktx2|dds|basis|obj|mtl|fbx|dae|stl|ply|png|jpe?g|webp|avif|svg|ico|mp3|ogg|wav|m4a|flac|mp4|webm|woff2?|ttf|otf|pck|unityweb|data|json|geojson|topojson|xml|csv|pbf|mvt)(?:\?[a-zA-Z0-9_=&%-]{0,120})?)(?:["'`)])/gi;
@@ -396,21 +442,31 @@ function collectCandidatesFromText(text, srcUrl, ext, outSet) {
     if (cleaned.includes('${') || cleaned.includes(' ') || cleaned.includes('<') || cleaned.includes('>')) return;
 
     const isAbs = isHttpUrl(cleaned) || cleaned.startsWith('//');
-    const bases = isAbs ? [finalUrl] : [srcUrl, finalUrl, TARGET_URL, `${TARGET_ORIGIN}/`];
+    let bases = isAbs ? [finalUrl] : [srcUrl, finalUrl, TARGET_URL, `${TARGET_ORIGIN}/`];
+
+    if (!isAbs && !cleaned.startsWith('/') && !cleaned.includes('/')) {
+      if (/\.(gz|br|bin|json|data|wasm|glb|gltf)(\?|$)/i.test(cleaned)) {
+        bases = [...bases, `${TARGET_ORIGIN}/sehir/veri/`, `${TARGET_ORIGIN}/veri/`];
+      } else if (/\.(mp3|ogg|wav|m4a|flac)(\?|$)/i.test(cleaned)) {
+        bases = [...bases, `${TARGET_ORIGIN}/sehir/ses/`, `${TARGET_ORIGIN}/ses/`];
+      } else if (/\.(webp|png|jpe?g|svg)(\?|$)/i.test(cleaned)) {
+        bases = [
+          ...bases,
+          `${TARGET_ORIGIN}/sehir/veri/`,
+          `${TARGET_ORIGIN}/sehir/veri/reklam/`,
+          `${TARGET_ORIGIN}/sehir/gorsel/`,
+          `${TARGET_ORIGIN}/sehir/reklam/`,
+          `${TARGET_ORIGIN}/gorsel/`,
+          `${TARGET_ORIGIN}/reklam/`
+        ];
+      } else if (/\.js(\?|$)/i.test(cleaned)) {
+        bases = [...bases, `${TARGET_ORIGIN}/sehir/js/`, `${TARGET_ORIGIN}/sehir/js/anitlar/`];
+      }
+    }
+
     for (const base of bases) {
       try {
-        const resolved = cleanUrlStr(new URL(cleaned, base).href);
-        if (!isHttpUrl(resolved) || isExcludedHost(resolved)) continue;
-        const parsed = new URL(resolved);
-        if (!ALLOWED_ORIGINS.has(parsed.origin)) continue;
-        if (manifest[resolved] || triedDownloadUrls.has(resolved)) continue;
-
-        const existing = getAliasFromNoQuery(resolved);
-        if (existing) {
-          manifest[resolved] = existing;
-          continue;
-        }
-        outSet.add(resolved);
+        addCandidateUrl(new URL(cleaned, base).href, outSet);
       } catch {}
     }
   };
@@ -446,6 +502,133 @@ function collectCandidatesFromText(text, srcUrl, ext, outSet) {
   }
   while ((m = assetRegex.exec(text)) !== null) {
     tryAdd(m[1]);
+  }
+}
+
+// Dinamik import/fetch sablonlarini (`anitlar/${ad}.js`, `ses/${ad}.mp3`, `veri/${ad}.webp` vb.) cozer
+function collectDynamicTemplateCandidates(outSet) {
+  const tplEntries = [];
+  const tplSeen = new Set();
+
+  const addTemplate = (prefix, suffix, baseUrl) => {
+    try {
+      const resolvedPrefix = new URL(prefix || './', baseUrl).href;
+      const parsed = new URL(resolvedPrefix);
+      if (parsed.origin !== TARGET_ORIGIN && parsed.origin !== finalOrigin) return;
+      const key = `${resolvedPrefix}|${suffix.toLowerCase()}`;
+      if (tplSeen.has(key)) return;
+      tplSeen.add(key);
+      tplEntries.push({ prefixUrl: resolvedPrefix, suffix });
+    } catch {}
+  };
+
+  // Bilinen /sehir/ dinamik klasor sablonlari
+  const defaultBases = [
+    [`${finalOrigin}/sehir/js/anitlar/`, '.js'],
+    [`${finalOrigin}/sehir/js/semt/`, '.js'],
+    [`${finalOrigin}/sehir/js/aya/`, '.js'],
+    [`${finalOrigin}/sehir/ses/`, '.mp3'],
+    [`${finalOrigin}/sehir/ses/`, '.ogg'],
+    [`${finalOrigin}/sehir/ses/`, '.wav'],
+    [`${finalOrigin}/sehir/veri/`, '.webp'],
+    [`${finalOrigin}/sehir/veri/`, '.gz'],
+    [`${finalOrigin}/sehir/veri/`, '.json'],
+    [`${finalOrigin}/sehir/veri/`, '.bin'],
+    [`${finalOrigin}/sehir/veri/reklam/`, '.webp'],
+    [`${finalOrigin}/sehir/reklam/`, '.webp']
+  ];
+  for (const [p, s] of defaultBases) addTemplate(p, s, finalUrl);
+
+  const tokensByCategory = {
+    js: new Set(),
+    audio: new Set(),
+    data: new Set()
+  };
+
+  const tplBacktickRe =
+    /`([^`$\n]{0,80})\$\{[^}\n]{1,60}\}([^`$\n]{0,30}\.(js|mjs|mp3|ogg|wav|m4a|webp|png|jpe?g|svg|gz|br|bin|json|glb|gltf))`/gi;
+  const tplConcatRe =
+    /["']([^"'+\n]{1,80})["']\s*\+\s*[a-zA-Z0-9_.$()[\]]+\s*\+\s*["']([^"'+\n]{0,30}\.(js|mjs|mp3|ogg|wav|m4a|webp|png|jpe?g|svg|gz|br|bin|json|glb|gltf))["']/gi;
+  const tokenRe = /["'`]([a-zA-Z0-9][a-zA-Z0-9_-]{1,50})["'`]/g;
+
+  const seenFiles = new Set();
+  for (const [srcUrl, entry] of Object.entries(manifest)) {
+    if (seenFiles.has(entry.file)) continue;
+    seenFiles.add(entry.file);
+
+    let parsedSrc;
+    try {
+      parsedSrc = new URL(srcUrl);
+    } catch {
+      continue;
+    }
+    if (parsedSrc.origin !== TARGET_ORIGIN && parsedSrc.origin !== finalOrigin) continue;
+
+    const ext = path.extname(entry.file).toLowerCase();
+    if (!['.js', '.mjs', '.json'].includes(ext)) continue;
+
+    const fullPath = path.join(OUT_DIR, entry.file);
+    let text;
+    try {
+      const stat = fs.statSync(fullPath);
+      if (stat.size > MAX_SCAN_BYTES) continue;
+      text = fs.readFileSync(fullPath, 'utf-8');
+    } catch {
+      continue;
+    }
+
+    const baseCandidates = [srcUrl, TARGET_URL, `${finalOrigin}/sehir/`];
+    let tm;
+    tplBacktickRe.lastIndex = 0;
+    while ((tm = tplBacktickRe.exec(text)) !== null) {
+      for (const b of baseCandidates) addTemplate(tm[1], tm[2], b);
+    }
+    tplConcatRe.lastIndex = 0;
+    while ((tm = tplConcatRe.exec(text)) !== null) {
+      for (const b of baseCandidates) addTemplate(tm[1], tm[2], b);
+    }
+
+    const lowPath = parsedSrc.pathname.toLowerCase();
+    const isAnitOrMapFile =
+      /(anit|semt|sehir|harita|yer|oyun|baslangic|dunya|katman|rota|detay|aya)/i.test(lowPath) ||
+      text.includes('anitlar/');
+    const isAudioFile =
+      /(ses|audio|sfx|kulak|araba|dalis|hreklam|oyun|ezan)/i.test(lowPath) ||
+      text.includes('ses/');
+    const isDataOrTexFile =
+      /(veri|doku|malzeme|reklam|gorsel|cephe|cati|zemin|bina|sehir|harita|oyun|baslangic|materyal)/i.test(lowPath) ||
+      text.includes('veri/') ||
+      text.includes('reklam/');
+
+    if (!isAnitOrMapFile && !isAudioFile && !isDataOrTexFile) continue;
+
+    tokenRe.lastIndex = 0;
+    let m;
+    while ((m = tokenRe.exec(text)) !== null) {
+      const tok = m[1];
+      const low = tok.toLowerCase();
+      if (IGNORE_TOKENS.has(low)) continue;
+      if (/^[0-9]+$/.test(tok)) continue;
+      if (/^[0-9a-f]{6}$/i.test(tok) && !tok.includes('_') && !tok.includes('-')) continue;
+      if (tok === tok.toUpperCase() && !/^R-\d+$/i.test(tok) && tok.length > 3) continue;
+
+      if (isAnitOrMapFile) tokensByCategory.js.add(tok);
+      if (isAudioFile) tokensByCategory.audio.add(tok);
+      if (isDataOrTexFile) tokensByCategory.data.add(tok);
+    }
+  }
+
+  for (const { prefixUrl, suffix } of tplEntries) {
+    const lowSuf = suffix.toLowerCase();
+    let pool = tokensByCategory.data;
+    if (lowSuf.endsWith('.js') || lowSuf.endsWith('.mjs')) {
+      pool = tokensByCategory.js;
+    } else if (/\.(mp3|ogg|wav|m4a)$/.test(lowSuf)) {
+      pool = tokensByCategory.audio;
+    }
+    for (const tok of pool) {
+      addCandidateUrl(`${prefixUrl}${tok}${suffix}`, outSet);
+    }
   }
 }
 
@@ -485,6 +668,11 @@ async function discoverReferencedAssets() {
       } catch {}
     }
 
+    // Ilk turdan itibaren dinamik sablon adaylarini da ekle (her turda yeni inen JS'lerden yeni sablonlar cikabilir)
+    if (pass <= 3) {
+      collectDynamicTemplateCandidates(candidates);
+    }
+
     const list = [...candidates].slice(0, totalBudgetLeft);
     if (list.length === 0) {
       console.log(`Kod ici tarama (Tur ${pass}): yeni aday yok.`);
@@ -497,12 +685,17 @@ async function discoverReferencedAssets() {
 
     let fetched = 0;
     let done = 0;
-    await runWithConcurrency(list, 10, async (url) => {
+    await runWithConcurrency(list, PROBE_CONCURRENCY, async (url) => {
       if (Date.now() - discoveryStart > MAX_DISCOVERY_MS) return;
-      const ok = await downloadToFile(url, { rejectHtmlForAssets: true, timeoutMs: 12000, retries: 1 });
+      const isDataFile = /\.(gz|br|bin|wasm|glb|gltf|mp3|ogg|wav)(\?|$)/i.test(url);
+      const ok = await downloadToFile(url, {
+        rejectHtmlForAssets: true,
+        timeoutMs: isDataFile ? 90000 : 12000,
+        retries: isDataFile ? 1 : 0
+      });
       done++;
       if (ok) fetched++;
-      if (done % 100 === 0 || done === list.length) {
+      if (done % 250 === 0 || done === list.length) {
         console.log(`  Tur ${pass} ilerleme: ${done}/${list.length} (eklenen: ${fetched})`);
       }
     });
@@ -608,7 +801,7 @@ async function triggerInteractions(page) {
   await page.waitForTimeout(300);
   await withTimeout(page.keyboard.press('Space'), 1500);
   await withTimeout(page.keyboard.down('KeyW'), 1500);
-  await page.waitForTimeout(1200);
+  await page.waitForTimeout(1500);
   await withTimeout(page.keyboard.up('KeyW'), 1500);
 }
 
@@ -786,16 +979,16 @@ heartbeat.unref();
       }
     }
 
-    phase = 'Ilk yukleme bekleniyor';
+    phase = 'Ilk yukleme ve .gz verileri bekleniyor';
     lastActivityMs = Date.now();
     await waitForNetworkSettle(page, MAX_PAGE_WAIT_MS);
 
     phase = 'Etkilesimler deneniyor';
     await withTimeout(triggerInteractions(page), 30000);
 
-    phase = 'Ek varlik yuklenmesi bekleniyor';
+    phase = 'Anit/ses/doku yuklenmesi bekleniyor';
     lastActivityMs = Date.now();
-    await waitForNetworkSettle(page, 60000);
+    await waitForNetworkSettle(page, 90000);
 
     const domAssets = await withTimeout(
       page.evaluate(() => {
@@ -831,7 +1024,7 @@ heartbeat.unref();
   }
 
   phase = 'Bekleyen tarayici yanitlari tamamlaniyor';
-  await withTimeout(Promise.allSettled(pendingSaves), 90000);
+  await withTimeout(Promise.allSettled(pendingSaves), 120000);
 
   phase = 'Tarayici kapatiliyor';
   const closeRes = await withTimeout(browser.close(), 10000);
@@ -851,67 +1044,4 @@ heartbeat.unref();
   for (const pl of m3u8Urls) await fetchM3u8AndSegments(pl);
 
   phase = 'Eksik istek ve stream dosyalari indiriliyor';
-  const missingSet = new Set([...allRequestedUrls, ...fallbackUrls, ...directStreams]);
-  const missingList = [...missingSet].filter(
-    (s) => isHttpUrl(s) && !isExcludedHost(s) && !/\.(m3u8|mpd)(\?|$)/i.test(s) && !manifest[s]
-  );
-  console.log(`Eksik / yeniden indirilecek URL sayisi: ${missingList.length}`);
-  for (const u of missingList) triedDownloadUrls.add(u);
-
-  let mDone = 0;
-  let mOk = 0;
-  await runWithConcurrency(missingList, CONCURRENCY, async (s) => {
-    const ok = await downloadToFile(s, { timeoutMs: 45000, retries: 2, recordFailure: true });
-    mDone++;
-    if (ok) mOk++;
-    if (mDone % 50 === 0 || mDone === missingList.length) {
-      console.log(`  Eksik indirme: ${mDone}/${missingList.length} (basarili: ${mOk})`);
-    }
-  });
-
-  phase = 'Kod ici referanslar taraniyor';
-  await discoverReferencedAssets();
-
-  phase = 'URL donusumu yapiliyor';
-  rewriteSavedTextFiles();
-
-  clearInterval(heartbeat);
-
-  fs.writeFileSync(
-    path.join(OUT_DIR, 'meta.json'),
-    JSON.stringify({ finalUrl, finalOrigin, capturedAt: new Date().toISOString() }, null, 2)
-  );
-  fs.writeFileSync(path.join(OUT_DIR, 'manifest.json'), JSON.stringify(manifest, null, 2));
-  fs.writeFileSync(path.join(OUT_DIR, 'streams.txt'), [...m3u8Urls, ...directStreams].join('\n'));
-
-  const extCounts = {};
-  const origins = new Set();
-  const uniqueFiles = new Set();
-  let totalBytes = 0;
-  for (const [origUrl, entry] of Object.entries(manifest)) {
-    try {
-      origins.add(new URL(origUrl).origin);
-    } catch {}
-    if (uniqueFiles.has(entry.file)) continue;
-    uniqueFiles.add(entry.file);
-    const ext = path.extname(entry.file).toLowerCase() || '(uzantisiz)';
-    extCounts[ext] = (extCounts[ext] || 0) + 1;
-    try {
-      totalBytes += fs.statSync(path.join(OUT_DIR, entry.file)).size;
-    } catch {}
-  }
-
-  console.log(`Son adres: ${finalUrl}`);
-  console.log(`Toplam tekil dosya: ${uniqueFiles.size} (~${(totalBytes / (1024 * 1024)).toFixed(1)} MB)`);
-  console.log('Alan adlari:', [...origins].join(', '));
-  console.log('Uzanti dagilimi:', JSON.stringify(extCounts, null, 2));
-  if (failedResponses.length > 0) {
-    console.log('Basarisiz yanitlar (ilk 40):\n' + failedResponses.join('\n'));
-  }
-
-  if (uniqueFiles.size === 0) {
-    console.error('Hic dosya indirilemedi. Bot korumasi veya erisim engeli olabilir.');
-    process.exit(1);
-  }
-  process.exit(0);
-})();
+  const missingSet = new Set([...allRequestedUrls, ...fallbackUrls, ...directStreams
